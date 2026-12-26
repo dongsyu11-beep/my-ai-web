@@ -11,14 +11,7 @@ from google import genai
 from google.genai import types
 
 app = FastAPI(title="My AI Website")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin1234")
 DB_FILE = "users.db"
@@ -161,8 +154,7 @@ async def admin_get_users(req: AdminActionRequest):
     c.execute("SELECT username, password_hash, created_at, last_login FROM users ORDER BY created_at DESC")
     rows = c.fetchall()
     conn.close()
-    users = [{"username": r[0], "password_hash": r[1], "created_at": r[2], "last_login": r[3]} for r in rows]
-    return {"users": users}
+    return {"users": [{"username": r[0], "password_hash": r[1], "created_at": r[2], "last_login": r[3]} for r in rows]}
 
 @app.post("/api/admin/delete")
 async def admin_delete_user(req: AdminActionRequest):
@@ -180,3 +172,4 @@ async def chat_with_ai(request: ChatRequest, authorization: str = Header(None)):
     if not authorization:
         raise HTTPException(status_code=401, detail="請先登入")
     conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
