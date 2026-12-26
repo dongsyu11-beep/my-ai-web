@@ -2,6 +2,7 @@ import os
 import sqlite3
 import hashlib
 import secrets
+from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
@@ -20,13 +21,24 @@ app.add_middleware(
 
 client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
 
+# ⚠️ 設定你的管理者後台密碼（預設為 admin1234，建議上線後修改）
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin1234")
+
 DB_FILE = "users.db"
+TW_TZ = timezone(timedelta(hours=8))
+
+def get_now_str():
+    return datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
 
 def init_db():
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
     c.execute('''CREATE TABLE IF NOT EXISTS users 
-                 (username TEXT PRIMARY KEY, password_hash TEXT, token TEXT)''')
+                 (username TEXT PRIMARY KEY, 
+                  password_hash TEXT, 
+                  token TEXT,
+                  created_at TEXT,
+                  last_login TEXT)''')
     conn.commit()
     conn.close()
 
@@ -42,6 +54,11 @@ class AuthRequest(BaseModel):
 class ChatRequest(BaseModel):
     prompt: str
 
+class AdminActionRequest(BaseModel):
+    admin_password: str
+    target_username: str = ""
+
+# --- 前台首頁：登入、註冊與 AI 聊天室 ---
 @app.get("/", response_class=HTMLResponse)
 async def home():
     return """
@@ -122,15 +139,8 @@ async def home():
                 const username = document.getElementById('username').value.trim();
                 const password = document.getElementById('password').value.trim();
                 const msgBox = document.getElementById('auth-msg');
-
-                if (!username || !password) {
-                    msgBox.innerText = '請輸入帳號與密碼！';
-                    return;
-                }
-
-                msgBox.style.color = '#666';
-                msgBox.innerText = '處理中...';
-
+                if (!username || !password) { msgBox.innerText = '請輸入帳號與密碼！'; return; }
+                msgBox.style.color = '#666'; msgBox.innerText = '處理中...';
                 try {
                     const res = await fetch(endpoint, {
                         method: 'POST',
@@ -138,20 +148,11 @@ async def home():
                         body: JSON.stringify({ username, password })
                     });
                     const data = await res.json();
-
-                    if (!res.ok) {
-                        msgBox.style.color = '#d93025';
-                        msgBox.innerText = data.detail || '操作失敗';
-                        return;
-                    }
-
+                    if (!res.ok) { msgBox.style.color = '#d93025'; msgBox.innerText = data.detail || '操作失敗'; return; }
                     localStorage.setItem('ai_token', data.token);
                     localStorage.setItem('ai_user', data.username);
                     showChat(data.username);
-                } catch (e) {
-                    msgBox.style.color = '#d93025';
-                    msgBox.innerText = '連線伺服器失敗';
-                }
+                } catch (e) { msgBox.style.color = '#d93025'; msgBox.innerText = '連線伺服器失敗'; }
             }
 
             async function sendMsg() {
@@ -160,76 +161,51 @@ async def home():
                 const box = document.getElementById('chat-box');
                 const text = input.value.trim();
                 const token = localStorage.getItem('ai_token');
-
                 if (!text) return;
 
                 box.innerHTML += `<div class="msg user">你：${text}</div>`;
-                input.value = '';
-                btn.disabled = true;
-                box.scrollTop = box.scrollHeight;
+                input.value = ''; btn.disabled = true; box.scrollTop = box.scrollHeight;
 
                 try {
                     const res = await fetch('/chat', {
                         method: 'POST',
-                        headers: { 
-                            'Content-Type': 'application/json',
-                            'Authorization': token
-                        },
+                        headers: { 'Content-Type': 'application/json', 'Authorization': token },
                         body: JSON.stringify({ prompt: text })
                     });
                     const data = await res.json();
-                    
-                    if (res.status === 401) {
-                        alert('登入已過期或無效，請重新登入！');
-                        logout();
-                        return;
-                    }
-
+                    if (res.status === 401) { alert('登入已過期或帳號已被移除，請重新登入！'); logout(); return; }
                     box.innerHTML += `<div class="msg"><span class="ai">AI：${data.reply || data.detail}</span></div>`;
-                } catch (e) {
-                    box.innerHTML += `<div class="msg"><span class="ai">連線發生錯誤</span></div>`;
-                }
-                btn.disabled = false;
-                box.scrollTop = box.scrollHeight;
+                } catch (e) { box.innerHTML += `<div class="msg"><span class="ai">連線發生錯誤</span></div>`; }
+                btn.disabled = false; box.scrollTop = box.scrollHeight;
             }
         </script>
     </body>
     </html>
     """
 
-@app.post("/register")
-async def register(req: AuthRequest):
-    if len(req.username.strip()) < 2 or len(req.password.strip()) < 4:
-        raise HTTPException(status_code=400, detail="帳號至少 2 個字，密碼至少 4 個字")
-    conn = sqlite3.connect(DB_FILE)
-    c = conn.cursor()
-    c.execute("SELECT username FROM users WHERE username = ?", (req.username,))
-    if c.fetchone():
-        conn.close()
-        raise HTTPException(status_code=400, detail="這個帳號已經被註冊過了，請換一個")
-    token = secrets.token_hex(16)
-    c.execute("INSERT INTO users (username, password_hash, token) VALUES (?, ?, ?)",
-              (req.username, hash_password(req.password), token))
-    conn.commit()
-    conn.close()
-    return {"username": req.username, "token": token}
-
-@app.post("/login")
-async def login(req: AuthRequest):
-    conn = sqlite3.connect(DB_FILE)
-    c = conn.cursor()
-    c.execute("SELECT password_hash FROM users WHERE username = ?", (req.username,))
-    row = c.fetchone()
-    if not row or row[0] != hash_password(req.password):
-        conn.close()
-        raise HTTPException(status_code=401, detail="帳號或密碼錯誤")
-    token = secrets.token_hex(16)
-    c.execute("UPDATE users SET token = ? WHERE username = ?", (token, req.username))
-    conn.commit()
-    conn.close()
-    return {"username": req.username, "token": token}
-
-@app.post("/chat")
-async def chat_with_ai(request: ChatRequest, authorization: str = Header(None)):
-    if not authorization:
-        raise HTTPException(status_code=401, detail="請先登入")
+# --- 後台管理網頁：/admin ---
+@app.get("/admin", response_class=HTMLResponse)
+async def admin_page():
+    return """
+    <!DOCTYPE html>
+    <html lang="zh-TW">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>管理者監控後台</title>
+        <style>
+            body { font-family: sans-serif; max-width: 900px; margin: 30px auto; padding: 0 15px; background: #1e1e2f; color: #fff; }
+            .card { background: #2a2a40; padding: 20px; border-radius: 10px; box-shadow: 0 4px 12px rgba(0,0,0,0.3); }
+            .hidden { display: none !important; }
+            input { padding: 10px; border-radius: 6px; border: 1px solid #555; background: #1e1e2f; color: white; font-size: 16px; }
+            button { padding: 10px 16px; border: none; border-radius: 6px; background: #007bff; color: white; cursor: pointer; font-size: 15px; }
+            button.del-btn { background: #dc3545; padding: 6px 12px; font-size: 13px; }
+            table { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 14px; }
+            th, td { padding: 12px; text-align: left; border-bottom: 1px solid #444; word-break: break-all; }
+            th { background: #343450; }
+            .hash-text { font-family: monospace; color: #aaa; font-size: 12px; }
+        </style>
+    </head>
+    <body>
+        <div id="admin-login" class="card" style="max-width: 350px; margin: 80px auto; text-align: center;">
+            <h2>🛡️ 管理者後台驗證</h2>
