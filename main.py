@@ -197,10 +197,26 @@ async def admin_delete_user(req: AdminActionRequest):
 
 @app.post("/chat")
 async def chat_with_ai(request: ChatRequest, authorization: str = Header(None)):
-    if not authorization: raise HTTPException(status_code=401, detail="請先登入")
+    if not authorization:
+        raise HTTPException(status_code=401, detail="請先登入")
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
     c.execute("SELECT username FROM users WHERE token = ?", (authorization,))
     user = c.fetchone()
     conn.close()
-    if not user: raise HTTPException(status_code=401, detail="登入狀態無效，請重新登入")
+    if not user:
+        raise HTTPException(status_code=401, detail="登入狀態無效，請重新登入")
+    if not request.prompt.strip():
+        raise HTTPException(status_code=400, detail="輸入內容不能為空")
+    try:
+        response = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=request.prompt,
+            config=types.GenerateContentConfig(
+                system_instruction="你是一個友善且專業的 AI 助理，請用繁體中文簡潔回答問題。",
+                temperature=0.7,
+            )
+        )
+        return {"reply": response.text}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"AI 處理失敗: {str(e)}")
