@@ -1,7 +1,4 @@
-import os
-import sqlite3
-import hashlib
-import secrets
+import os, sqlite3, hashlib, secrets
 from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
@@ -200,11 +197,10 @@ async def admin_delete_user(req: AdminActionRequest):
 
 @app.post("/chat")
 async def chat_with_ai(request: ChatRequest, authorization: str = Header(None)):
-    if not authorization:
-        raise HTTPException(status_code=401, detail="請先登入")
+    if not authorization: raise HTTPException(status_code=401, detail="請先登入")
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
     c.execute("SELECT username FROM users WHERE token = ?", (authorization,))
     user = c.fetchone()
     conn.close()
-    if not user:
+    if not user: raise HTTPException(status_code=401, detail="登入狀態無效，請重新登入")
